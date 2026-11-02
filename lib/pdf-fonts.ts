@@ -14,6 +14,16 @@
 
 export type PdfFontFamily = "lora" | "inter" | "jetbrains-mono";
 
+/**
+ * RUNTIME ASSET CONTRACT — every export fetches these eight files from the
+ * site's own origin, so they must exist under /public/fonts with EXACTLY
+ * these names (the production server is case-sensitive):
+ *   Lora-Regular.ttf, Lora-Bold.ttf, Lora-Italic.ttf, Lora-BoldItalic.ttf
+ *   JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf,
+ *   JetBrainsMono-Italic.ttf, JetBrainsMono-BoldItalic.ttf
+ * The "inter" entries are declared but nothing requests them today (see
+ * registerDocumentFonts), so those four files are not required.
+ */
 const FONT_FILES: Record<PdfFontFamily, { normal: string; bold: string; italic: string; bolditalic: string }> = {
   lora: {
     normal: "Lora-Regular.ttf",
@@ -49,13 +59,35 @@ export const MONO_FONT_FAMILY: PdfFontFamily = "jetbrains-mono";
 
 const fetchCache = new Map<string, Promise<ArrayBuffer>>();
 
+/** A TrueType/OpenType file starts with 0x00010000 (TrueType), "true" (Apple
+ *  TrueType) or "OTTO" (CFF-flavoured OpenType). Anything else — an HTML page
+ *  served with status 200, a Git LFS pointer file, a truncated download — can
+ *  never be a usable font, and jsPDF's own failure on such input is an opaque
+ *  parse error, so it is identified here with an explicit message instead.
+ *  Returns null when the buffer looks like a real font. */
+function describeNonFont(buffer: ArrayBuffer): string | null {
+  if (buffer.byteLength < 12) return `only ${buffer.byteLength} bytes long`;
+  const tag = new DataView(buffer).getUint32(0, false);
+  if (tag === 0x00010000 || tag === 0x74727565 || tag === 0x4f54544f) return null;
+  const head = Array.from(new Uint8Array(buffer, 0, 24), (b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : "?")).join("");
+  return `not a TrueType/OpenType font (it starts with "${head}")`;
+}
+
 function fetchFontBuffer(filename: string): Promise<ArrayBuffer> {
   const cached = fetchCache.get(filename);
   if (cached) return cached;
   const promise = fetch(`/fonts/${filename}`)
-    .then((res) => {
-      if (!res.ok) throw new Error(`Font file "${filename}" returned ${res.status} ${res.statusText} from /fonts/${filename}`);
-      return res.arrayBuffer();
+    .then(async (res) => {
+      if (!res.ok) {
+        // statusText is empty over HTTP/2, so only append it when present.
+        throw new Error(`Font file "${filename}" returned ${res.status}${res.statusText ? ` ${res.statusText}` : ""} from /fonts/${filename}`);
+      }
+      const buffer = await res.arrayBuffer();
+      const problem = describeNonFont(buffer);
+      if (problem) {
+        throw new Error(`Font file "${filename}" from /fonts/${filename} is ${problem} — the real font file was not deployed`);
+      }
+      return buffer;
     })
     .catch((err) => {
       // A failed fetch is not cached — a transient network hiccup on one
@@ -98,18 +130,22 @@ export async function registerPdfFont(
   const files = FONT_FILES[family];
   const id = FONT_IDS[family];
 
-  let normal: string, bold: string, italic: string, bolditalic: string;
-  try {
-    [normal, bold, italic, bolditalic] = await Promise.all([
-      fetchFontBase64(files.normal),
-      fetchFontBase64(files.bold),
-      fetchFontBase64(files.italic),
-      fetchFontBase64(files.bolditalic),
-    ]);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`Could not load the "${family}" font (${detail}). Check that the font files are present under /public/fonts and that the browser can reach them.`);
+  // Wait for ALL four styles to settle instead of using Promise.all, which
+  // rejects with only whichever request failed first. With assets missing
+  // from a deployment the browser reports 404s in arbitrary order, so a
+  // first-failure-only message names one file (e.g. the italic) and hides
+  // that the others are missing too. This lists every failed file at once.
+  const STYLES = ["normal", "bold", "italic", "bolditalic"] as const;
+  const settled = await Promise.allSettled(STYLES.map((style) => fetchFontBase64(files[style])));
+  const failures = settled.flatMap((result) =>
+    result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []
+  );
+  if (failures.length > 0) {
+    throw new Error(
+      `Could not load the "${family}" font — ${failures.length} of ${STYLES.length} style files failed: ${failures.join("; ")}. Check that every font file is present under /public/fonts with exactly the expected name (the server is case-sensitive) and that the browser can reach it.`
+    );
   }
+  const [normal, bold, italic, bolditalic] = settled.map((result) => (result as PromiseFulfilledResult<string>).value);
 
   try {
     pdf.addFileToVFS(files.normal, normal);
