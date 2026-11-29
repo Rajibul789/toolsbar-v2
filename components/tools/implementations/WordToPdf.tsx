@@ -8,7 +8,13 @@ import { CyberScanner } from "@/components/animations/CyberScanner";
 import { ResultReveal, DownloadButton } from "@/components/tools/ResultReveal";
 import { formatBytes, downloadBlob } from "@/lib/utils";
 import { toast } from "sonner";
-import { planPages, groupIntoWindows, type BreakCandidate, type InkRect } from "@/lib/word-pdf-pagination";
+import {
+  planPages,
+  groupIntoWindows,
+  maxUnbreakableHeight,
+  type BreakCandidate,
+  type InkRect,
+} from "@/lib/word-pdf-pagination";
 import { sanitizeDocxHtml } from "@/lib/sanitize-docx-html";
 
 type ProcessState = "idle" | "processing" | "complete" | "error";
@@ -22,6 +28,13 @@ const MARGIN_Y_MM = 15;
 
 /** Render scale for html2canvas (crispness vs. memory). */
 const RENDER_SCALE = 1.8;
+
+/** Padding of the off-screen render container (it becomes part of page one). */
+const CONTAINER_PADDING_PX = 40;
+/** Extra space an image's page must keep free for line-box gaps and margins. */
+const IMAGE_PAGE_RESERVE_PX = 24;
+/** Longest we wait for embedded images to decode before measuring the layout. */
+const IMAGE_DECODE_TIMEOUT_MS = 8000;
 
 /**
  * Canvas safety limits. Browsers refuse (or silently blank) canvases above a
@@ -50,6 +63,22 @@ function sniffDocKind(bytes: ArrayBuffer): DocKind {
   if (b[0] === 0x50 && b[1] === 0x4b) return "docx";                       // "PK" — ZIP container (OOXML)
   if (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return "legacy-doc"; // OLE2 — binary .doc
   return "unknown";
+}
+
+/**
+ * Wait until every embedded image has decoded. An image that has not loaded yet
+ * measures 0 px tall, so the planner would not know it must never be cut. A
+ * broken image resolves too (it simply measures as nothing); a slow one is
+ * given up on after IMAGE_DECODE_TIMEOUT_MS so conversion can never hang here.
+ */
+async function waitForImages(container: HTMLElement): Promise<void> {
+  const images = Array.from(container.querySelectorAll("img"));
+  if (images.length === 0) return;
+  const decoded = Promise.all(images.map((img) => img.decode().catch(() => undefined)));
+  await Promise.race([
+    decoded,
+    new Promise<void>((resolve) => setTimeout(resolve, IMAGE_DECODE_TIMEOUT_MS)),
+  ]);
 }
 
 /**
@@ -184,7 +213,7 @@ export function WordToPdf() {
       container.style.left = "-9999px";
       container.style.top = "0";
       container.style.width = "794px";
-      container.style.padding = "40px";
+      container.style.padding = `${CONTAINER_PADDING_PX}px`;
       container.style.background = "#fff";
       container.style.fontFamily = "Georgia, 'Times New Roman', serif";
       container.style.fontSize = "12pt";
@@ -216,6 +245,16 @@ export function WordToPdf() {
       const widthPx    = container.offsetWidth;
       const pageHeight = Math.floor(widthPx * (PAGE_H_MM / PAGE_W_MM));
       const mmPerPx    = PAGE_W_MM / widthPx;
+
+      // An image taller than one page can never be placed without cutting
+      // through it. Scale such images down (aspect ratio preserved by CSS) so
+      // every image fits whole on a page, then wait for them to decode so the
+      // planner can measure them.
+      const maxImageHeight = maxUnbreakableHeight(pageHeight, CONTAINER_PADDING_PX + IMAGE_PAGE_RESERVE_PX);
+      container.querySelectorAll("img").forEach((img) => {
+        img.style.maxHeight = `${maxImageHeight}px`;
+      });
+      await waitForImages(container);
       const { candidates, inkRects, contentBottom } = measureLayout(container);
       // Only paginate down to the last piece of content (+ a little air), so
       // the container's bottom padding can't spill onto an empty last page.

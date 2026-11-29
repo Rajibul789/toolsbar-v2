@@ -201,9 +201,9 @@ export const TOOLS_CONFIG: ToolConfig[] = [
   {
     slug: "pdf-compress",
     name: "PDF Compress",
-    shortDesc: "Reduce PDF file size significantly without losing readability.",
+    shortDesc: "Make PDFs smaller: losslessly with selectable text kept, or by turning pages into images.",
     longDesc:
-      "Our PDF Compress tool re-renders each page at optimized quality settings to dramatically reduce file size — great for email attachments and uploading to portals.",
+      "Repack a PDF to make it smaller without changing how it looks — text stays selectable and searchable. If that isn’t enough, the image method redraws every page as a picture, which can shrink scans and image-heavy files a lot but makes the text unselectable. Everything runs in your browser, and you’re told when a result wouldn’t be smaller.",
     category: "pdf-tools",
     icon: "PackageMinus",
     accentColor: "orange",
@@ -216,9 +216,9 @@ export const TOOLS_CONFIG: ToolConfig[] = [
     keywords: ["compress pdf", "reduce pdf size", "shrink pdf", "pdf optimizer"],
     howItWorks: [
       "Upload your PDF file.",
-      "Choose a compression level (light, balanced, maximum).",
+      "Choose a method: Lossless (keeps text) or Smaller (turns pages into images, with three quality levels).",
       "Click Compress — processed entirely in your browser.",
-      "Compare original vs compressed size, then download.",
+      "Compare original vs compressed size, then download. If the result wouldn’t be smaller, you’re told instead of being offered a bigger file.",
     ],
     useCases: [
       "Shrink a PDF before attaching to an email.",
@@ -229,7 +229,22 @@ export const TOOLS_CONFIG: ToolConfig[] = [
       {
         question: "How much can it reduce my PDF size?",
         answer:
-          "Compression results vary by content. Image-heavy PDFs often compress 60–80%. Text-heavy PDFs may compress 20–40%.",
+          "It depends on the file. Lossless mode can save a lot on PDFs that were stored without compression, and little or nothing on files that are already optimised — if it can’t make the file at least 1% smaller, it says so. The image method can shrink scans and image-heavy PDFs substantially, but text-based PDFs usually get larger when turned into pictures; in that case nothing is offered.",
+      },
+      {
+        question: "Can I still select and search the text afterwards?",
+        answer:
+          "Yes with Lossless. With the image method, no: every page becomes a picture, so the text can’t be selected, copied or searched.",
+      },
+      {
+        question: "Are my page sizes and orientation kept?",
+        answer:
+          "Yes. Both methods keep each page’s own size and orientation, including documents that mix portrait and landscape pages.",
+      },
+      {
+        question: "Can it compress password-protected or signed PDFs?",
+        answer:
+          "Password-protected PDFs must be unlocked first. Compressing a digitally signed PDF changes the file, so its signature will no longer validate.",
       },
     ],
   },
@@ -557,7 +572,7 @@ export const TOOLS_CONFIG: ToolConfig[] = [
       {
         question: "Is the text in the converted PDF selectable?",
         answer:
-          "No. The document is rendered to page images, so the PDF looks like the preview but its text can't be selected, copied or searched. Pages are split between paragraphs, list items, table rows or lines of text — never through the middle of a line — unless a single image is taller than a page.",
+          "No. The document is rendered to page images, so the PDF looks like the preview but its text can't be selected, copied or searched. Pages are split between paragraphs, list items, table rows or lines of text — never through the middle of a line or an image. An image taller than a page is scaled down, keeping its proportions, so it fits on one.",
       },
     ],
   },
@@ -626,8 +641,8 @@ export const TOOLS_CONFIG: ToolConfig[] = [
   {
     slug: "pdf-to-excel",
     name: "PDF to Excel",
-    shortDesc: "Extract text and table data from PDFs and export as an Excel spreadsheet.",
-    longDesc: "Upload a PDF, extract all readable text page by page, and download as an .xlsx Excel file. Powered by pdfjs-dist and SheetJS — 100% browser-based.",
+    shortDesc: "Extract text and tables from PDFs into Excel, with columns detected from the page layout.",
+    longDesc: "Upload a PDF, read the text of every page together with its position, and download an .xlsx file. Text laid out in columns is split into separate cells, numbers become real numbers, and footnote markers stay with their words. Powered by pdfjs-dist and SheetJS — 100% browser-based.",
     category: "text-tools",
     icon: "Table",
     accentColor: "green",
@@ -640,8 +655,8 @@ export const TOOLS_CONFIG: ToolConfig[] = [
     keywords: ["pdf to excel", "pdf to xlsx", "extract pdf table", "pdf spreadsheet"],
     howItWorks: [
       "Upload your PDF file.",
-      "Text is extracted from every page using PDF.js.",
-      "Content is structured as rows in a spreadsheet.",
+      "Text and its position are read from every page using PDF.js.",
+      "Rows are rebuilt and columns detected from the gaps and alignment of the text.",
       "Click Download to save the .xlsx file.",
     ],
     useCases: [
@@ -650,7 +665,9 @@ export const TOOLS_CONFIG: ToolConfig[] = [
       "Pull data from a PDF into a workbook for analysis.",
     ],
     faq: [
-      { question: "Does it preserve table formatting?", answer: "Basic text and simple tables convert well. Complex multi-column layouts may need manual adjustment after export." },
+      { question: "Does it preserve table formatting?", answer: "It recovers the structure, not the look. Text separated by clear gaps becomes separate cells, columns that line up across rows stay together, wrapped cells are joined, and plain numbers become real numbers. Borders, shading, merged cells and fonts are not recreated, and tables without clear gaps between columns may need manual cleanup." },
+      { question: "Can it read scanned PDFs?", answer: "No. It needs a real text layer. For a scanned or image-only PDF it reports that no text was found, because this tool does not run OCR." },
+      { question: "How are numbers handled?", answer: "Values such as 1,234.50, 4.5 or 12% are written as numbers so formulas work, with a number format that shows them as they appeared in the PDF. Anything that could change meaning stays as text: values with leading zeros (like 00123), very long digit strings, currency symbols, dates and parentheses. A period is read as the decimal separator." },
     ],
   },
 

@@ -56,38 +56,50 @@ export function ImageConverter() {
           const img = new Image();
           const url = URL.createObjectURL(file);
           img.onload = () => {
-            const canvas = document.createElement("canvas");
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            const ctx = canvas.getContext("2d")!;
+            // An exception thrown inside an event handler never reaches this promise
+            // (the conversion would stay pending forever) and would leak the object
+            // URL, so contain it here and always release the URL.
+            try {
+              const canvas = document.createElement("canvas");
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+              const ctx = canvas.getContext("2d")!;
 
-            // White background for JPEG (prevents transparency issues)
-            if (format === "image/jpeg") {
-              ctx.fillStyle = "#ffffff";
-              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              // White background for JPEG (prevents transparency issues)
+              if (format === "image/jpeg") {
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+              }
+              ctx.drawImage(img, 0, 0);
+              URL.revokeObjectURL(url);
+
+              const q = format === "image/png" ? undefined : quality / 100;
+              const dataUrl = canvas.toDataURL(format, q);
+
+              canvas.toBlob(
+                (blob) => {
+                  if (!blob) return reject(new Error("Conversion failed"));
+                  const baseName = file.name.replace(/\.[^/.]+$/, "");
+                  resolve({
+                    blob,
+                    dataUrl,
+                    name: `${baseName}.${ext}`,
+                    size: blob.size,
+                  });
+                },
+                format,
+                q
+              );
+            } catch (err) {
+              URL.revokeObjectURL(url);
+              reject(err instanceof Error ? err : new Error("Conversion failed"));
             }
-            ctx.drawImage(img, 0, 0);
-            URL.revokeObjectURL(url);
-
-            const q = format === "image/png" ? undefined : quality / 100;
-            const dataUrl = canvas.toDataURL(format, q);
-
-            canvas.toBlob(
-              (blob) => {
-                if (!blob) return reject(new Error("Conversion failed"));
-                const baseName = file.name.replace(/\.[^/.]+$/, "");
-                resolve({
-                  blob,
-                  dataUrl,
-                  name: `${baseName}.${ext}`,
-                  size: blob.size,
-                });
-              },
-              format,
-              q
-            );
           };
-          img.onerror = reject;
+          img.onerror = () => {
+            // The file could not be decoded: release its object URL (it used to leak).
+            URL.revokeObjectURL(url);
+            reject(new Error(`Could not read ${file.name}`));
+          };
           img.src = url;
         });
 

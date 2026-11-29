@@ -8,27 +8,35 @@ import { CyberScanner } from "@/components/animations/CyberScanner";
 import { ResultReveal, DownloadButton } from "@/components/tools/ResultReveal";
 import { downloadBlob } from "@/lib/utils";
 import { toast } from "sonner";
+import {
+  columnWidths,
+  extractRows,
+  pageSheetData,
+  summarySheetData,
+  toTextItem,
+  type PageRows,
+  type SheetCell,
+} from "@/lib/pdf-table-extract";
 
 type ProcessState = "idle" | "processing" | "complete" | "error";
-
-interface SheetRow { page: number; text: string; }
 
 export function PdfToExcel() {
   const [file, setFile]     = useState<File | null>(null);
   const [state, setState]   = useState<ProcessState>("idle");
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
-  const [rows, setRows]     = useState<SheetRow[]>([]);
+  const [pages, setPages]   = useState<PageRows[]>([]);
   const [result, setResult] = useState<Blob | null>(null);
   const [pageCount, setPageCount] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const onDrop = useCallback((files: File[]) => {
-    setFile(files[0]); setState("idle"); setRows([]); setResult(null); setPageCount(0);
+    setFile(files[0]); setState("idle"); setPages([]); setResult(null); setPageCount(0); setErrorMessage(null);
   }, []);
 
   async function handleConvert() {
     if (!file) { toast.error("Upload a PDF first."); return; }
-    setState("processing"); setProgress(5); setStatus("LOADING PDF ENGINE...");
+    setState("processing"); setProgress(5); setStatus("LOADING PDF ENGINE..."); setErrorMessage(null);
 
     try {
       // 1. Load PDF
@@ -43,7 +51,7 @@ export function PdfToExcel() {
 
       // 2. Extract text per page
       setProgress(15); setStatus("EXTRACTING TEXT CONTENT...");
-      const allRows: SheetRow[] = [];
+      const allPages: PageRows[] = [];
 
       for (let p = 1; p <= total; p++) {
         setStatus(`PROCESSING PAGE ${p} OF ${total}...`);
@@ -52,54 +60,46 @@ export function PdfToExcel() {
         const page    = await doc.getPage(p);
         const content = await page.getTextContent();
 
-        // Group items into lines by vertical position (y coordinate)
-        const lineMap = new Map<number, string[]>();
-        for (const item of content.items as Array<{ str: string; transform: number[] }>) {
-          const y = Math.round(item.transform[5]);
-          if (!lineMap.has(y)) lineMap.set(y, []);
-          lineMap.get(y)!.push(item.str);
-        }
-
-        // Sort lines top-to-bottom (descending y in PDF coords)
-        const sortedYs = [...lineMap.keys()].sort((a, b) => b - a);
-        for (const y of sortedYs) {
-          const lineText = lineMap.get(y)!.join(" ").trim();
-          if (lineText) allRows.push({ page: p, text: lineText });
-        }
+        // Rebuild rows and columns from where each piece of text sits on the page:
+        // text separated by wide gaps becomes separate cells, aligned columns line
+        // up across rows, and footnote markers stay with their words.
+        const items = content.items
+          .filter((item): item is typeof item & { str: string; transform: number[]; width: number; height: number } => "str" in item)
+          .map((item) => toTextItem({ str: item.str, transform: item.transform, width: item.width, height: item.height }));
+        allPages.push({ page: p, rows: extractRows(items) });
 
         await new Promise((r) => setTimeout(r, 10));
       }
 
-      setRows(allRows);
+      if (allPages.every((pg) => pg.rows.length === 0)) {
+        // An image-only PDF has nothing to extract (this tool does not run OCR):
+        // say so instead of handing over an empty spreadsheet.
+        const message = "No selectable text was found. This PDF looks like a scan or an image — the tool cannot read text from pictures.";
+        setErrorMessage(message);
+        setState("error");
+        toast.error(message);
+        return;
+      }
+
+      setPages(allPages);
       setProgress(80); setStatus("BUILDING EXCEL WORKBOOK...");
 
       // 3. Build XLSX workbook using SheetJS
       const XLSX = await import("xlsx");
 
-      const wsData: (string | number)[][] = [
-        ["Page", "Text Content"], // header
-        ...allRows.map((r) => [r.page, r.text]),
-      ];
+      const toSheet = (data: SheetCell[][]) => {
+        const sheet = XLSX.utils.aoa_to_sheet(data);
+        sheet["!cols"] = columnWidths(data);
+        return sheet;
+      };
 
       const wb = XLSX.utils.book_new();
-      const ws = XLSX.utils.aoa_to_sheet(wsData);
+      XLSX.utils.book_append_sheet(wb, toSheet(summarySheetData(allPages)), "Extracted Content");
 
-      // Column widths
-      ws["!cols"] = [{ wch: 8 }, { wch: 120 }];
-
-      XLSX.utils.book_append_sheet(wb, ws, "Extracted Content");
-
-      // Also add a sheet per page if multiple pages
+      // Also add a sheet per page if multiple pages (table columns start at column A)
       if (total > 1 && total <= 10) {
-        for (let p = 1; p <= total; p++) {
-          const pageRows = allRows.filter((r) => r.page === p);
-          const pageData: (string | number)[][] = [
-            ["Line", "Text"],
-            ...pageRows.map((r, i) => [i + 1, r.text]),
-          ];
-          const pageWs = XLSX.utils.aoa_to_sheet(pageData);
-          pageWs["!cols"] = [{ wch: 6 }, { wch: 120 }];
-          XLSX.utils.book_append_sheet(wb, pageWs, `Page ${p}`);
+        for (const pg of allPages) {
+          XLSX.utils.book_append_sheet(wb, toSheet(pageSheetData(pg)), `Page ${pg.page}`);
         }
       }
 
@@ -114,15 +114,18 @@ export function PdfToExcel() {
     } catch (err) {
       console.error("[PdfToExcel]", err);
       setState("error");
-      toast.error("Extraction failed. The PDF may be encrypted or image-only.");
+      setErrorMessage("Extraction failed. The PDF may be encrypted or damaged.");
+      toast.error("Extraction failed. The PDF may be encrypted or damaged.");
     }
   }
 
   function handleReset() {
-    setFile(null); setRows([]); setResult(null); setState("idle"); setProgress(0);
+    setFile(null); setPages([]); setResult(null); setState("idle"); setProgress(0); setErrorMessage(null);
   }
 
   const baseName = file?.name.replace(/\.pdf$/i, "") ?? "document";
+  // One preview line per extracted row; the cells of a table row are shown separated by bars.
+  const previewRows = pages.flatMap((pg) => pg.rows.map((r) => ({ page: pg.page, text: r.cells.map((c) => c.text).join("  │  ") })));
 
   return (
     <div className="space-y-6">
@@ -135,14 +138,14 @@ export function PdfToExcel() {
               accept={{ "application/pdf": [".pdf"] }}
               accentColor="green"
               currentFiles={file ? [file] : []}
-              onRemoveFile={() => { setFile(null); setRows([]); }}
+              onRemoveFile={() => { setFile(null); setPages([]); }}
               maxSizeMb={30}
             />
 
             <div className="rounded-lg px-4 py-3 text-xs font-mono"
               style={{ background: "rgba(0,255,136,0.04)", border: "1px solid rgba(0,255,136,0.12)" }}>
               <span className="text-neon-green">ℹ</span>{" "}
-              Best results with PDFs that have a real text layer. Scanned image-only PDFs will produce minimal output.
+              Best results with PDFs that have a real text layer and clear gaps between columns. Scanned or image-only PDFs can&apos;t be read — there is no OCR.
             </div>
 
             {file && (
@@ -169,7 +172,7 @@ export function PdfToExcel() {
                 <div className="grid grid-cols-3 gap-2 sm:gap-3">
                   {[
                     { label: "Pages",    value: pageCount },
-                    { label: "Rows",     value: rows.length },
+                    { label: "Rows",     value: previewRows.length },
                     { label: "File",     value: `${(result.size / 1024).toFixed(0)} KB` },
                   ].map(({ label, value }) => (
                     <div key={label} className="rounded-lg p-2 sm:p-3 text-center overflow-hidden"
@@ -196,7 +199,7 @@ export function PdfToExcel() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.slice(0, 10).map((r, i) => (
+                        {previewRows.slice(0, 10).map((r, i) => (
                           <tr key={i} style={{ borderTop: "1px solid rgba(0,255,136,0.06)" }}>
                             <td className="px-3 py-1.5 text-text-muted">{r.page}</td>
                             <td className="px-3 py-1.5 text-text-secondary truncate">{r.text}</td>
@@ -205,9 +208,9 @@ export function PdfToExcel() {
                       </tbody>
                     </table>
                   </div>
-                  {rows.length > 10 && (
+                  {previewRows.length > 10 && (
                     <div className="px-4 py-2 text-[11px] font-mono text-text-muted border-t border-neon-green/8">
-                      + {rows.length - 10} more rows in the Excel file
+                      + {previewRows.length - 10} more rows in the Excel file
                     </div>
                   )}
                 </div>
@@ -226,7 +229,8 @@ export function PdfToExcel() {
         {state === "error" && (
           <motion.div key="err" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
             <div className="rounded-xl p-6 text-center" style={{ background: "rgba(255,0,60,0.05)", border: "1px solid rgba(255,0,60,0.2)" }}>
-              <p className="text-sm font-mono text-neon-red mb-4">EXTRACTION FAILED</p>
+              <p className="text-sm font-mono text-neon-red mb-2">EXTRACTION FAILED</p>
+              {errorMessage && <p className="text-xs font-mono text-text-muted mb-4 leading-relaxed">{errorMessage}</p>}
               <button onClick={handleReset} className="btn-neon text-sm">Try Again</button>
             </div>
           </motion.div>

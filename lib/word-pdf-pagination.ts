@@ -12,8 +12,15 @@
  *   tier 2  bottoms of other block elements (nested paragraphs, headings...)
  *   tier 3  bottoms of individual text lines (for a paragraph taller than the
  *           space left on the page)
+ *   safe    the latest safe break at ANY fill level, used when none of the
+ *           tiers above qualifies because the page would be too empty. A
+ *           nearly empty page is better than slicing through an image (or a
+ *           line) that fits whole on the next page.
  *   last    a hard cut at the page limit — only when a single unbreakable
- *           item (e.g. an image) is taller than a page
+ *           item (e.g. an image) is taller than a page. Callers should
+ *           prevent this by scaling such items down first (see
+ *           maxUnbreakableHeight); `hardCut` flags the slices where it still
+ *           happened.
  *
  * A candidate is only "safe" if no measured ink rectangle (a line of text or
  * an image) straddles it, which also stops cuts through one cell of a table
@@ -96,6 +103,9 @@ export function planPages(input: PlanInput): PageSlice[] {
   const lineBottoms = [...new Set(input.inkRects.map((r) => Math.round(r.bottom * 100) / 100))].sort(
     (a, b) => a - b
   );
+  // Line bottoms that coincide with a heading's bottom (keep-with-next) are only
+  // used as a last resort in the fallback tier.
+  const keepYs = new Set(candidates.filter((c) => c.keepWithNext).map((c) => Math.round(c.y * 100) / 100));
 
   const slices: PageSlice[] = [];
   let start = 0;
@@ -127,8 +137,33 @@ export function planPages(input: PlanInput): PageSlice[] {
       return best;
     };
 
+    // Fallback: nothing qualified at the fill floors. Take the latest SAFE
+    // break at any fill level rather than cutting through an image or a line.
+    const bestAnySafe = (allowKeep: boolean): number | null => {
+      let best: number | null = null;
+      for (const c of candidates) {
+        if (c.y <= start + EPS || c.y > limit + EPS) continue;
+        if (c.keepWithNext && !allowKeep) continue;
+        if (straddles(c.y)) continue;
+        if (best === null || c.y > best) best = c.y;
+      }
+      for (const y of lineBottoms) {
+        if (y <= start + EPS || y > limit + EPS) continue;
+        if (!allowKeep && keepYs.has(y)) continue;
+        if (straddles(y)) continue;
+        if (best === null || y > best) best = y;
+      }
+      return best;
+    };
+
     let end =
-      bestBlock(1, false) ?? bestBlock(2, false) ?? bestLine() ?? bestBlock(1, true) ?? bestBlock(2, true);
+      bestBlock(1, false) ??
+      bestBlock(2, false) ??
+      bestLine() ??
+      bestBlock(1, true) ??
+      bestBlock(2, true) ??
+      bestAnySafe(false) ??
+      bestAnySafe(true);
     let hardCut = false;
     if (end === null || end <= start + EPS) {
       end = limit;
@@ -142,6 +177,20 @@ export function planPages(input: PlanInput): PageSlice[] {
 
   slices.push({ start, end: Math.max(totalHeight, start + 1), hardCut: false });
   return slices;
+}
+
+/**
+ * The tallest an unbreakable item (an image) may be so that it can always sit
+ * whole on one page. Items taller than this must be scaled down (keeping their
+ * aspect ratio) BEFORE planning; otherwise no break position can avoid cutting
+ * through them. `reserve` is the vertical space the page must keep free for
+ * the content box's own padding and the item's margins.
+ */
+export function maxUnbreakableHeight(pageHeight: number, reserve: number): number {
+  if (!(pageHeight > 0)) throw new Error("pageHeight must be positive");
+  const usable = Math.floor(pageHeight - Math.max(0, reserve));
+  // Never collapse an image to nothing on a degenerate page size.
+  return Math.max(Math.floor(pageHeight / 2), usable);
 }
 
 /**

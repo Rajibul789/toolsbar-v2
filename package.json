@@ -10,7 +10,7 @@
     "postbuild": "next-sitemap",
     "start": "next start",
     "lint": "next lint",
-    "test": "tsx --test tests/pdf-split/*.test.ts",
+    "test": "tsx --test tests/*/*.test.ts",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
