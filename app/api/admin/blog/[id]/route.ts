@@ -6,6 +6,11 @@ import { getAdminFromToken } from "@/lib/auth";
 import { cookies } from "next/headers";
 import { logApiError } from "@/lib/errors/logger";
 import { CACHE_TAGS } from "@/lib/data/tools";
+import {
+  SLUG_LOCKED_MESSAGE, isSlugLocked, resolvePublishingChanges, toScheduleDate,
+} from "@/lib/blog-publishing";
+import { reconcileDueScheduledPostsQuietly } from "@/lib/blog-reconcile";
+import { isRecordNotFound, isUniqueViolation } from "@/lib/prisma-errors";
 
 const updateSchema = z.object({
   title:           z.string().min(5).optional(),
@@ -14,6 +19,8 @@ const updateSchema = z.object({
   content:         z.string().min(50).optional(),
   categoryId:      z.string().optional(),
   status:          z.enum(["DRAFT","PUBLISHED","SCHEDULED","ARCHIVED"]).optional(),
+  // ISO 8601 instant; only valid together with status SCHEDULED (null clears it).
+  scheduledFor:    z.string().datetime({ offset: true }).nullable().optional(),
   seoTitle:        z.string().optional(),
   seoDesc:         z.string().optional(),
   seoKeywords:     z.string().optional(),
@@ -34,6 +41,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (!admin) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
   try {
+    // If this post's schedule has just come due, show it as Published (what
+    // visitors already see) rather than a stale "Scheduled".
+    await reconcileDueScheduledPostsQuietly();
+
     const post = await prisma.blogPost.findUnique({
       where: { id },
       include: { author: { select: { name: true, email: true } }, category: true, tags: true },
@@ -56,35 +67,52 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: "Invalid data", details: parsed.error.flatten() }, { status: 400 });
 
-    const { tagIds, ...data }: Record<string, unknown> & { tagIds?: string[] } = { ...parsed.data };
+    const { tagIds, scheduledFor, status, ...fields } = parsed.data;
 
-    if (typeof data.categoryId === "string") {
-      const category = await prisma.blogCategory.findUnique({ where: { id: data.categoryId } });
+    if (typeof fields.categoryId === "string") {
+      const category = await prisma.blogCategory.findUnique({ where: { id: fields.categoryId } });
       if (!category) {
         return NextResponse.json({ error: "Selected category no longer exists. Please pick another." }, { status: 400 });
       }
     }
 
-    // ── publishedAt sync ──────────────────────────────────────────────────────
+    const existing = await prisma.blogPost.findUnique({
+      where: { id },
+      select: { slug: true, status: true, publishedAt: true, scheduledFor: true },
+    });
+    if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+    const now = new Date();
+
+    // ── Slug protection ───────────────────────────────────────────────────────
+    // A live post's URL is public. Never change it silently (and there is no
+    // redirect table), so a different slug is refused while the post is live.
+    // Re-sending the unchanged slug is fine.
+    if (fields.slug !== undefined && fields.slug !== existing.slug && isSlugLocked(existing, now)) {
+      return NextResponse.json({ error: SLUG_LOCKED_MESSAGE }, { status: 409 });
+    }
+
+    // ── status / publishedAt / scheduledFor ──────────────────────────────────
     // Rule: publishedAt must always accurately reflect the post's public state.
-    // • PUBLISHED  → set publishedAt to now if not already set
-    // • DRAFT      → clear publishedAt (post is NOT publicly visible)
-    // • ARCHIVED   → clear publishedAt (post is NOT publicly visible)
-    // • SCHEDULED  → leave publishedAt as-is (set manually or by a scheduler)
-    if (parsed.data.status === "PUBLISHED") {
-      // Only set publishedAt if this is a fresh publish (don't overwrite original date)
-      const existing = await prisma.blogPost.findUnique({ where: { id }, select: { publishedAt: true } });
-      if (!existing?.publishedAt) {
-        data.publishedAt = new Date();
-      }
-    } else if (parsed.data.status === "DRAFT" || parsed.data.status === "ARCHIVED") {
-      data.publishedAt = null;  // clear — draft/archived posts must NOT have a publishedAt
+    // • PUBLISHED  → keep the original publishedAt, or set it to now on a fresh publish
+    // • SCHEDULED  → needs a future scheduledFor; publishedAt cleared (set to
+    //                scheduledFor when the schedule fires). Visibility is decided
+    //                by scheduledFor, so it goes live on time regardless.
+    // • DRAFT / ARCHIVED → publishedAt and scheduledFor cleared
+    const publishing = resolvePublishingChanges(
+      existing,
+      { status, scheduledFor: toScheduleDate(scheduledFor) },
+      now,
+    );
+    if (!publishing.ok) {
+      return NextResponse.json({ error: publishing.error }, { status: publishing.status });
     }
 
     const post = await prisma.blogPost.update({
       where: { id },
       data: {
-        ...data,
+        ...fields,
+        ...publishing.changes,
         ...(tagIds ? { tags: { deleteMany: {}, create: tagIds.map((tagId) => ({ tagId })) } } : {}),
       },
     });
@@ -97,6 +125,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
     return NextResponse.json(post);
   } catch (err) {
+    if (isUniqueViolation(err)) {
+      return NextResponse.json(
+        { error: "Another post already uses this slug. Choose a different slug." },
+        { status: 409 },
+      );
+    }
+    if (isRecordNotFound(err)) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
     await logApiError(err, { route: "/api/admin/blog/[id]" });
     return NextResponse.json({ error: "Update failed" }, { status: 500 });
   }

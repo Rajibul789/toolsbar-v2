@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Plus, Edit2, Trash2, Eye, Clock, CheckCircle2, RefreshCw } from "lucide-react";
+import { Plus, Edit2, Trash2, Eye, Clock, CheckCircle2, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 
 interface AdminPost {
@@ -11,9 +11,21 @@ interface AdminPost {
   slug:        string;
   status:      string;
   publishedAt: string | null;
+  scheduledFor: string | null;
   views:       number;
   category:    { name: string } | null;
 }
+
+interface PostsPage {
+  posts: AdminPost[];
+  total: number;
+  page:  number;
+  pages: number;
+}
+
+// The list is paginated server-side. It used to fetch a single page of 50 and
+// present that count as the total, so posts beyond the 50th were unreachable.
+const PAGE_SIZE = 20;
 
 const STATUS_STYLES: Record<string, { label: string; color: string; bg: string }> = {
   PUBLISHED: { label: "Published", color: "#00ff88", bg: "rgba(0,255,136,0.08)" },
@@ -26,18 +38,39 @@ export default function AdminBlogPage() {
   const [posts,   setPosts]   = useState<AdminPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [page,  setPage]  = useState(1);
+  const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
 
-  async function load() {
+  async function load(targetPage: number) {
     setLoading(true);
     try {
-      const res = await fetch("/api/admin/blog");
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error ?? "Could not load blog posts.");
+      let pageToLoad = targetPage;
+      // Loop (not recursion): if the requested page no longer exists — e.g. the
+      // last post on the last page was just deleted — step back to the last page
+      // that does. `pageToLoad` strictly decreases, so this always terminates.
+      for (;;) {
+        const res = await fetch(`/api/admin/blog?page=${pageToLoad}&limit=${PAGE_SIZE}`);
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.error ?? "Could not load blog posts.");
+        }
+        const data = await res.json() as PostsPage | AdminPost[];
+        // Tolerate the legacy unwrapped-array shape as well as { posts, total, page, pages }.
+        const result: PostsPage = Array.isArray(data)
+          ? { posts: data, total: data.length, page: 1, pages: 1 }
+          : { posts: data.posts ?? [], total: data.total ?? 0, page: data.page ?? pageToLoad, pages: data.pages ?? 1 };
+
+        if (result.posts.length === 0 && result.total > 0 && pageToLoad > 1) {
+          pageToLoad = Math.min(pageToLoad - 1, result.pages);
+          continue;
+        }
+        setPosts(result.posts);
+        setTotal(result.total);
+        setPage(result.page);
+        setPages(result.pages);
+        break;
       }
-      const data = await res.json() as { posts: AdminPost[]; total: number };
-      // Handle both shapes: unwrapped array (legacy) or { posts, total } object
-      setPosts(Array.isArray(data) ? data : (data.posts ?? []));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not load blog posts.");
     } finally {
@@ -45,7 +78,7 @@ export default function AdminBlogPage() {
     }
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(1); }, []);
 
   async function deletePost(id: string, title: string) {
     if (!confirm(`Delete "${title}"? This cannot be undone.`)) return;
@@ -56,8 +89,9 @@ export default function AdminBlogPage() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error ?? "Delete failed.");
       }
-      setPosts((p) => p.filter((x) => x.id !== id));
       toast.success("Post deleted — public site updated.");
+      // Reload so the total and page count stay accurate.
+      await load(page);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Delete failed.");
     } finally {
@@ -71,7 +105,7 @@ export default function AdminBlogPage() {
         <div>
           <h1 className="font-display text-xl font-black text-white tracking-widest mb-1">BLOG MANAGER</h1>
           <p className="text-xs font-mono text-text-muted">
-            {loading ? "Loading…" : `${posts.length} post${posts.length !== 1 ? "s" : ""} · Manage articles, drafts, and SEO`}
+            {loading && total === 0 ? "Loading…" : `${total} post${total !== 1 ? "s" : ""} · Manage articles, drafts, and SEO`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -141,9 +175,13 @@ export default function AdminBlogPage() {
               {/* Date */}
               <div className="col-span-2">
                 <span className="text-xs font-mono text-text-muted">
-                  {post.publishedAt
-                    ? new Date(post.publishedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" })
-                    : "—"}
+                  {post.status === "SCHEDULED"
+                    ? (post.scheduledFor
+                        ? `Goes live ${new Date(post.scheduledFor).toLocaleString("en-US", { month: "short", day: "numeric", year: "2-digit", hour: "numeric", minute: "2-digit" })}`
+                        : "No date set")
+                    : post.publishedAt
+                      ? new Date(post.publishedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" })
+                      : "—"}
                 </span>
               </div>
 
@@ -170,6 +208,26 @@ export default function AdminBlogPage() {
           );
         })}
       </div>
+
+      {/* Pagination */}
+      {total > 0 && (
+        <div className="flex items-center justify-between mt-4 gap-3 flex-wrap">
+          <p className="text-[11px] font-mono text-text-muted">
+            Showing {(page - 1) * PAGE_SIZE + 1}–{(page - 1) * PAGE_SIZE + posts.length} of {total}
+          </p>
+          <div className="flex items-center gap-2">
+            <button aria-label="Previous page" onClick={() => load(page - 1)} disabled={loading || page <= 1}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-text-muted hover:text-neon-cyan border border-neon-cyan/15 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="text-[11px] font-mono text-text-muted">Page {page} of {pages}</span>
+            <button aria-label="Next page" onClick={() => load(page + 1)} disabled={loading || page >= pages}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-text-muted hover:text-neon-cyan border border-neon-cyan/15 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

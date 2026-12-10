@@ -5,53 +5,22 @@
  *   - Prisma ORM (can we run a query?)
  *   - PostgreSQL / Supabase database (response time)
  *   - Individual table access (BlogPost, Tool, SeoSetting)
- *   - Supabase REST API (if NEXT_PUBLIC_SUPABASE_URL is set)
+ *   - Supabase Storage API (real connectivity, using the server-side key)
  *   - Admin API layer (this route itself)
  *
  * Returns a structured { status, checks, timestamp } response.
  * Admin auth required.
+ *
+ * Status semantics: "success" = verified working; "warning" = degraded, slow or
+ * not configured; "error" = failing. A missing configuration is never reported
+ * as success. The check logic lives in lib/health-checks.ts (unit-tested).
  */
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/db";
 import { getAdminFromToken } from "@/lib/auth";
-
-type CheckStatus = "success" | "warning" | "error";
-
-interface HealthCheck {
-  name:        string;
-  status:      CheckStatus;
-  message:     string;
-  latencyMs?:  number;
-  detail?:     string;
-}
-
-async function runCheck(
-  name: string,
-  fn: () => Promise<string | { message: string; detail?: string }>
-): Promise<HealthCheck> {
-  const start = Date.now();
-  try {
-    const result = await Promise.race([
-      fn(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Timeout after 5000ms")), 5000)
-      ),
-    ]);
-    const latencyMs = Date.now() - start;
-    const message = typeof result === "string" ? result : result.message;
-    const detail  = typeof result === "string" ? undefined : result.detail;
-    const status: CheckStatus = latencyMs > 2000 ? "warning" : "success";
-    return { name, status, message, latencyMs, detail };
-  } catch (err) {
-    return {
-      name,
-      status: "error",
-      message: err instanceof Error ? err.message : "Unknown error",
-      latencyMs: Date.now() - start,
-    };
-  }
-}
+import { checkSupabaseStorage, runCheck, summarizeStatus, type HealthCheck } from "@/lib/health-checks";
 
 export async function GET() {
   const cookieStore = await cookies();
@@ -93,20 +62,16 @@ export async function GET() {
         return { message: `Accessible — ${count} setting${count !== 1 ? "s" : ""} stored` };
       }),
 
-      // 6. Supabase REST API (via NEXT_PUBLIC_SUPABASE_URL env var)
-      runCheck("Supabase API", async () => {
-        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-        if (!url) return { message: "NEXT_PUBLIC_SUPABASE_URL not set", detail: "Add it to .env.local" };
-        const res = await fetch(`${url}/rest/v1/`, {
-          headers: {
-            apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "",
-            Authorization: `Bearer ${process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ""}`,
+      // 6. Supabase Storage — a real request with the key the app actually uses.
+      runCheck("Supabase API", () =>
+        checkSupabaseStorage(
+          {
+            url: process.env.NEXT_PUBLIC_SUPABASE_URL,
+            serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
           },
-          signal: AbortSignal.timeout(4000),
-        });
-        if (!res.ok) return { message: `HTTP ${res.status} from Supabase REST API` };
-        return { message: "Supabase REST API reachable", detail: url.replace(/https?:\/\//, "").split(".")[0] + ".supabase.co" };
-      }),
+          fetch,
+        ),
+      ),
     ]);
 
   const checks: HealthCheck[] = [
@@ -120,15 +85,11 @@ export async function GET() {
     },
   ];
 
-  const hasError   = checks.some((c) => c.status === "error");
-  const hasWarning = checks.some((c) => c.status === "warning");
-  const overallStatus: CheckStatus = hasError ? "error" : hasWarning ? "warning" : "success";
-
   return NextResponse.json({
-    status:    overallStatus,
+    status:    summarizeStatus(checks),
     checks,
     timestamp: new Date().toISOString(),
     provider:  "PostgreSQL (Supabase)",
-    prismaVersion: "6.x",
+    prismaVersion: Prisma.prismaVersion.client,
   });
 }

@@ -14,6 +14,7 @@ import { getAdminFromToken } from "@/lib/auth";
 import { cookies } from "next/headers";
 import { logApiError } from "@/lib/errors/logger";
 import { CACHE_TAGS } from "@/lib/data/tools";
+import { isUniqueViolation } from "@/lib/prisma-errors";
 
 async function requireAdmin() {
   const store = await cookies();
@@ -59,6 +60,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(cat, { status: 201 });
   } catch (err) {
+    // Same clear answer PATCH already gives, instead of an opaque 500.
+    if (isUniqueViolation(err)) {
+      return NextResponse.json({ error: "A category with that slug already exists." }, { status: 409 });
+    }
     await logApiError(err, { route: "/api/admin/categories" });
     return NextResponse.json({ error: "Create failed" }, { status: 500 });
   }

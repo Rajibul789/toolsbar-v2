@@ -9,34 +9,21 @@ import { unstable_cache } from "next/cache";
 import prisma from "@/lib/db";
 import { CACHE_TAGS } from "./tools";
 import { slugify } from "@/lib/utils";
-import { PostStatus, type Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
+import { publicVisibilityWhere } from "@/lib/blog-publishing";
 
 /**
- * A post counts as publicly visible if it's explicitly PUBLISHED, or if
- * it's SCHEDULED and its scheduled time has already passed. Previously this
- * only ever checked status === "PUBLISHED", so SCHEDULED posts never went
- * live automatically — nothing transitioned them. This check runs fresh on
- * every (cached, 60s) query, so no cron job is needed: a scheduled post
- * simply starts matching once `publishedAt` is in the past.
+ * A post is publicly visible when it is PUBLISHED, or when it is SCHEDULED and
+ * its `scheduledFor` time has passed. The rule itself lives in
+ * lib/blog-publishing.ts (single source of truth, unit-tested) so the admin
+ * routes and this data layer can never disagree.
  *
- * The explicit `Prisma.BlogPostWhereInput` return type is load-bearing, not
- * decoration: without it, "PUBLISHED"/"SCHEDULED" widen to plain `string`
- * (TypeScript has no reason to narrow them to the literal type otherwise),
- * which doesn't satisfy Prisma's PostStatus-typed `status` field. That
- * mismatch was silent wherever this got assigned into a loosely-typed
- * intermediate variable, but broke type inference at every call site that
- * passed it straight into a Prisma `where:` argument — and from there,
- * cascaded into getPostBySlug's return type losing its `include`d relations
- * entirely, which is why `.author`/`.category`/`.tags` stopped resolving in
- * the blog post page despite the schema and query being correct all along.
+ * This is evaluated each time a (cached, 60s) query actually runs, so a
+ * scheduled post goes live on time without any background job: the cron
+ * reconcile only updates the stored status to match.
  */
 function visibilityFilter(): Prisma.BlogPostWhereInput {
-  return {
-    OR: [
-      { status: PostStatus.PUBLISHED },
-      { status: PostStatus.SCHEDULED, publishedAt: { lte: new Date() } },
-    ],
-  };
+  return publicVisibilityWhere(new Date());
 }
 
 export interface PublicBlogPost {

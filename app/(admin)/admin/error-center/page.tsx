@@ -17,6 +17,12 @@
  *   ✔ Sorting by timestamp, type, route, status
  *   ✔ Grouping: All | By Error Type | By Route | By Tool
  *   ✔ Stack trace viewer (expandable per row)
+ *
+ * Two tabs (Phase 0 Finding 14):
+ *   • User Reports — ErrorReport rows submitted via the "Report Error" button
+ *     (this view, unchanged apart from the tab bar).
+ *   • Automatic    — ErrorLog rows the site captures by itself; see
+ *     components/admin/ErrorLogsPanel.tsx.
  */
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -26,6 +32,7 @@ import {
   Globe, Wrench, TrendingUp, Trash2, BarChart3, Activity,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ErrorLogsPanel } from "@/components/admin/ErrorLogsPanel";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -286,7 +293,7 @@ function ErrorRow({
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function ErrorCenterPage() {
+function ErrorReportsView({ tabs }: { tabs: React.ReactNode }) {
   const [data,    setData]    = useState<ApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -418,6 +425,8 @@ export default function ErrorCenterPage() {
           Refresh
         </button>
       </div>
+
+      {tabs}
 
       {/* ── Stats cards ────────────────────────────────────────────────── */}
       {stats && (
@@ -832,4 +841,36 @@ export default function ErrorCenterPage() {
       </div>
     </div>
   );
+}
+
+// ─── Tabs ─────────────────────────────────────────────────────────────────────
+
+type ErrorCenterTab = "reports" | "automatic";
+
+const TAB_LABELS: Record<ErrorCenterTab, string> = {
+  reports:   "User Reports",
+  automatic: "Automatic",
+};
+
+function ErrorCenterTabs({ tab, onChange }: { tab: ErrorCenterTab; onChange: (next: ErrorCenterTab) => void }) {
+  return (
+    <div role="tablist" aria-label="Error sources" className="flex gap-1 mb-6 border-b" style={{ borderColor: "rgba(0,245,255,0.08)" }}>
+      {(Object.keys(TAB_LABELS) as ErrorCenterTab[]).map((id) => {
+        const active = tab === id;
+        return (
+          <button key={id} role="tab" aria-selected={active} onClick={() => onChange(id)}
+            className="px-4 py-2.5 text-xs font-mono border-b-2 transition-all"
+            style={{ borderColor: active ? "#00f5ff" : "transparent", color: active ? "#00f5ff" : "#475569" }}>
+            {TAB_LABELS[id]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function ErrorCenterPage() {
+  const [tab, setTab] = useState<ErrorCenterTab>("reports");
+  const tabs = <ErrorCenterTabs tab={tab} onChange={setTab} />;
+  return tab === "reports" ? <ErrorReportsView tabs={tabs} /> : <ErrorLogsPanel tabs={tabs} />;
 }

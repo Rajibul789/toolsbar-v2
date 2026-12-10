@@ -11,6 +11,8 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { TOOLS_CONFIG } from "@/config/tools.config";
 import { slugify } from "@/lib/utils";
+import { ScheduleField } from "@/components/admin/ScheduleField";
+import { localInputToIso, scheduleFieldError } from "@/lib/datetime-local";
 
 const MDEditor = dynamic(() => import("@uiw/react-md-editor").then((m) => m.default), {
   ssr: false,
@@ -28,6 +30,12 @@ const schema = z.object({
   seoKeywords: z.string().optional(),
   relatedToolSlug: z.string().optional(),
   featuredImage: z.string().optional(),
+  // Local wall-clock value from <input type="datetime-local">; converted to an
+  // absolute instant on submit. Only meaningful when status is SCHEDULED.
+  scheduledFor: z.string().optional(),
+}).superRefine((value, ctx) => {
+  const problem = scheduleFieldError(value.status, value.scheduledFor);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scheduledFor"], message: problem });
 });
 
 type FormData = z.infer<typeof schema>;
@@ -46,6 +54,8 @@ export default function NewBlogPostPage() {
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [tags, setTags] = useState<TagOption[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  // The slug follows the title only until the editor types in the slug field.
+  const [slugTouched, setSlugTouched] = useState(false);
 
   useEffect(() => {
     fetch("/api/admin/categories")
@@ -74,6 +84,8 @@ export default function NewBlogPostPage() {
   });
 
   const title = watch("title");
+  const watchedStatus = watch("status");
+  const watchedSlug = watch("slug");
   const [uploadingImage, setUploadingImage] = useState(false);
   const featuredImage = watch("featuredImage");
 
@@ -97,7 +109,7 @@ export default function NewBlogPostPage() {
 
   function handleTitleChange(value: string) {
     setValue("title", value);
-    setValue("slug", slugify(value));
+    if (!slugTouched) setValue("slug", slugify(value));
   }
 
   function addFaqItem() {
@@ -122,6 +134,8 @@ export default function NewBlogPostPage() {
     try {
       const payload = {
         ...data,
+        // Absolute instant (UTC) for the editor's chosen local time; absent otherwise.
+        scheduledFor: data.status === "SCHEDULED" ? localInputToIso(data.scheduledFor) : undefined,
         content,
         tagIds: selectedTagIds,
         faqSchema: faqItems.filter((f) => f.question && f.answer).length > 0
@@ -140,7 +154,11 @@ export default function NewBlogPostPage() {
         throw new Error(body?.error ?? "Failed to save");
       }
 
-      toast.success(data.status === "PUBLISHED" ? "Post published!" : "Draft saved!");
+      toast.success(
+        data.status === "PUBLISHED" ? "Post published!"
+        : data.status === "SCHEDULED" ? "Post scheduled!"
+        : "Draft saved!",
+      );
       router.push("/admin/blog");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save post. Please try again.");
@@ -183,6 +201,12 @@ export default function NewBlogPostPage() {
         </div>
       </div>
 
+      {watchedStatus === "SCHEDULED" && (
+        <div className="mb-6">
+          <ScheduleField registration={register("scheduledFor")} error={errors.scheduledFor?.message} />
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main editor (2/3) */}
         <div className="lg:col-span-2 space-y-5">
@@ -200,8 +224,15 @@ export default function NewBlogPostPage() {
           {/* Slug */}
           <div className="flex items-center gap-2">
             <span className="text-xs font-mono text-text-muted flex-shrink-0">/blog/</span>
-            <input {...register("slug")} placeholder="url-slug-auto-generated" className="input-cyber flex-1 text-xs py-2" />
+            <input
+              {...register("slug", { onChange: (e: { target: { value: string } }) => setSlugTouched(e.target.value.trim() !== "") })}
+              placeholder="url-slug-auto-generated" className="input-cyber flex-1 text-xs py-2" />
           </div>
+          {title && !watchedSlug && (
+            <p className="text-[11px] font-mono text-neon-yellow -mt-3">
+              A URL slug can only use letters, numbers and hyphens — enter one by hand for titles in other scripts.
+            </p>
+          )}
 
           {/* Tabs */}
           <div className="border-b border-neon-cyan/8">

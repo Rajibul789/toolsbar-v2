@@ -10,6 +10,21 @@ import { ToolCard } from "@/components/tools/ToolCard";
 import { getPostBySlug, getRelatedPosts } from "@/lib/data/blog";
 import { SITE_CONFIG } from "@/config/site.config";
 
+/**
+ * Post dates come from getPostBySlug(), which is wrapped in `unstable_cache`.
+ * That cache returns Dates as ISO *strings* on every call after the first (even a
+ * second call in the same request: generateMetadata then the page), so calling
+ * Date methods on them directly threw "toISOString is not a function" and the
+ * post page crashed. Normalise to a real Date before using Date methods.
+ * A scheduled post that has just come due has no publishedAt yet, so fall back
+ * to its scheduled time.
+ */
+function asDate(value: Date | string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 // ── Static post data — used as fallback when the DB has no entry for the slug ──
 // In production add real posts via the admin blog editor; they'll take precedence.
 const BLOG_POSTS = [
@@ -199,7 +214,7 @@ export async function generateMetadata({
       alternates: { canonical: `/blog/${slug}` },
       openGraph: {
         title: dbPost.title, description: dbPost.excerpt, type: "article",
-        publishedTime: dbPost.publishedAt?.toISOString(),
+        publishedTime: asDate(dbPost.publishedAt ?? dbPost.scheduledFor)?.toISOString(),
         authors: [dbPost.author?.name ?? "ToolsBar Team"],
         images,
       },
@@ -243,7 +258,7 @@ export default async function BlogPostPage({
     const articleSchema = {
       "@context": "https://schema.org", "@type": "Article",
       headline: dbPost.title, description: dbPost.excerpt,
-      datePublished: dbPost.publishedAt?.toISOString(),
+      datePublished: asDate(dbPost.publishedAt ?? dbPost.scheduledFor)?.toISOString(),
       author: { "@type": "Organization", name: dbPost.author?.name ?? "ToolsBar Team" },
       publisher: { "@type": "Organization", name: "ToolsBar", url: SITE_CONFIG.url },
       url: `${SITE_CONFIG.url}/blog/${slug}`,
@@ -279,10 +294,10 @@ export default async function BlogPostPage({
                   {dbPost.title}
                 </h1>
                 <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-text-muted pb-6 border-b border-neon-cyan/8">
-                  {dbPost.publishedAt && (
+                  {asDate(dbPost.publishedAt ?? dbPost.scheduledFor) && (
                     <span className="flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5" />
-                      {dbPost.publishedAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
+                      {asDate(dbPost.publishedAt ?? dbPost.scheduledFor)?.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
                     </span>
                   )}
                   <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />

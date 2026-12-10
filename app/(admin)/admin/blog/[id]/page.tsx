@@ -10,8 +10,9 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
 import { TOOLS_CONFIG } from "@/config/tools.config";
-import { slugify } from "@/lib/utils";
 import Link from "next/link";
+import { ScheduleField } from "@/components/admin/ScheduleField";
+import { isoToLocalInput, localInputToIso, scheduleFieldError } from "@/lib/datetime-local";
 
 const MDEditor = dynamic(
   () => import("@uiw/react-md-editor").then((m) => m.default),
@@ -29,6 +30,12 @@ const schema = z.object({
   seoKeywords:     z.string().optional(),
   relatedToolSlug: z.string().optional(),
   featuredImage:   z.string().optional(),
+  // Local wall-clock value from <input type="datetime-local">; converted to an
+  // absolute instant on submit. Only meaningful when status is SCHEDULED.
+  scheduledFor:    z.string().optional(),
+}).superRefine((value, ctx) => {
+  const problem = scheduleFieldError(value.status, value.scheduledFor);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scheduledFor"], message: problem });
 });
 type FormData = z.infer<typeof schema>;
 
@@ -117,6 +124,7 @@ export default function EditBlogPostPage() {
           categoryId: string;
           seoTitle?: string; seoDesc?: string; seoKeywords?: string;
           relatedToolSlug?: string; featuredImage?: string;
+          scheduledFor?: string | null;
           tags?: Array<{ tagId: string }>;
         };
 
@@ -137,6 +145,7 @@ export default function EditBlogPostPage() {
           seoKeywords:     post.seoKeywords ?? "",
           relatedToolSlug: post.relatedToolSlug ?? "",
           featuredImage:   post.featuredImage ?? "",
+          scheduledFor:    isoToLocalInput(post.scheduledFor),
         });
       } catch {
         toast.error("Failed to load post.");
@@ -147,9 +156,11 @@ export default function EditBlogPostPage() {
     void loadPost();
   }, [id, router, reset]);
 
+  // Editing the title must NEVER rewrite the slug: the slug is the post's public
+  // URL (and what search engines and other sites link to). It only changes when
+  // the editor edits the slug field themselves — and not at all while live.
   function handleTitleChange(value: string) {
     setValue("title", value, { shouldDirty: true });
-    setValue("slug",  slugify(value), { shouldDirty: true });
   }
 
   async function onSubmit(data: FormData) {
@@ -158,7 +169,13 @@ export default function EditBlogPostPage() {
       const res = await fetch(`/api/admin/blog/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, content, tagIds: selectedTagIds }),
+        body: JSON.stringify({
+          ...data,
+          // Absolute instant (UTC) for the chosen local time; null clears it for non-scheduled statuses.
+          scheduledFor: data.status === "SCHEDULED" ? localInputToIso(data.scheduledFor) : null,
+          content,
+          tagIds: selectedTagIds,
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: "Save failed" }));
@@ -176,7 +193,7 @@ export default function EditBlogPostPage() {
         PUBLISHED: "✅ Post published — now visible publicly",
         DRAFT:     "💾 Draft saved — hidden from public",
         ARCHIVED:  "📦 Post archived — hidden from public",
-        SCHEDULED: "📅 Post scheduled",
+        SCHEDULED: "📅 Post scheduled — it will go live automatically",
       };
       toast.success(msgs[data.status] ?? "Saved");
     } catch (err) {
@@ -215,6 +232,8 @@ export default function EditBlogPostPage() {
   }
 
   const statusInfo = STATUS_INFO[watchedStatus] ?? STATUS_INFO.DRAFT;
+  // A live post's URL is public, so its slug is locked (the API enforces this too).
+  const slugLocked = currentStatus === "PUBLISHED";
 
   return (
     <div className="p-6 lg:p-8">
@@ -281,6 +300,12 @@ export default function EditBlogPostPage() {
         </div>
       )}
 
+      {watchedStatus === "SCHEDULED" && (
+        <div className="mb-6">
+          <ScheduleField registration={register("scheduledFor")} error={errors.scheduledFor?.message} />
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main editor */}
         <div className="lg:col-span-2 space-y-4">
@@ -291,9 +316,20 @@ export default function EditBlogPostPage() {
               className="input-cyber w-full text-lg font-mono py-4" />
             {errors.title && <p className="text-[11px] font-mono text-neon-red mt-1">{errors.title.message}</p>}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-mono text-text-muted flex-shrink-0">/blog/</span>
-            <input {...register("slug")} className="input-cyber flex-1 text-xs py-2" />
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-text-muted flex-shrink-0">/blog/</span>
+              <input {...register("slug")} readOnly={slugLocked} aria-readonly={slugLocked}
+                className="input-cyber flex-1 text-xs py-2"
+                style={slugLocked ? { opacity: 0.6, cursor: "not-allowed" } : undefined} />
+            </div>
+            {slugLocked && (
+              <p className="text-[11px] font-mono text-text-muted mt-1.5">
+                🔒 The slug is locked while the post is live — changing a public URL would break existing links.
+                Move the post to Draft first if you really need a new one.
+              </p>
+            )}
+            {errors.slug && <p className="text-[11px] font-mono text-neon-red mt-1">{errors.slug.message}</p>}
           </div>
           <div data-color-mode="dark">
             <MDEditor value={content} onChange={(v) => setContent(v ?? "")} height={500}

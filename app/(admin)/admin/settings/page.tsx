@@ -30,7 +30,7 @@ interface HealthResponse {
 
 const STATUS_CONFIG: Record<CheckStatus, { icon: typeof CheckCircle2; color: string; bg: string; border: string; label: string }> = {
   success: { icon: CheckCircle2,  color: "#00ff88", bg: "rgba(0,255,136,0.08)",  border: "rgba(0,255,136,0.25)",  label: "Healthy" },
-  warning: { icon: AlertTriangle, color: "#ffcc00", bg: "rgba(255,204,0,0.08)",  border: "rgba(255,204,0,0.25)",  label: "Slow"    },
+  warning: { icon: AlertTriangle, color: "#ffcc00", bg: "rgba(255,204,0,0.08)",  border: "rgba(255,204,0,0.25)",  label: "Degraded" },
   error:   { icon: XCircle,       color: "#ff003c", bg: "rgba(255,0,60,0.08)",   border: "rgba(255,0,60,0.25)",   label: "Down"    },
 };
 
